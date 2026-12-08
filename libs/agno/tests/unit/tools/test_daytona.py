@@ -1,5 +1,6 @@
 """Test DaytonaTools class."""
 
+import json
 import shlex
 import sys
 from unittest.mock import MagicMock, patch
@@ -408,3 +409,74 @@ class TestDaytonaTools:
             result = tools.run_code(mock_agent, "print('test')")
             assert "error" in result
             assert "Execution error" in result
+
+
+class TestAutoCreateSandboxDisabled:
+    """auto_create_sandbox=False must never provision a sandbox."""
+
+    def test_missing_explicit_sandbox_raises(self, mock_daytona, mock_agent):
+        """An unreachable sandbox_id raises instead of creating a sandbox."""
+        mock_client, _, _, _ = mock_daytona
+        mock_client.get.side_effect = Exception("sandbox not found")
+
+        with patch.dict("os.environ", {"DAYTONA_API_KEY": "test-key"}):
+            tools = DaytonaTools(sandbox_id="missing-id", auto_create_sandbox=False)
+
+            with pytest.raises(RuntimeError, match="auto_create_sandbox"):
+                tools._get_or_create_sandbox(mock_agent)
+
+            assert mock_client.create.call_count == 0
+
+    def test_no_configured_sandbox_raises(self, mock_daytona, mock_agent):
+        """With no sandbox_id and no session sandbox, nothing is created."""
+        mock_client, _, _, _ = mock_daytona
+
+        with patch.dict("os.environ", {"DAYTONA_API_KEY": "test-key"}):
+            tools = DaytonaTools(persistent=False, auto_create_sandbox=False)
+
+            with pytest.raises(RuntimeError, match="auto_create_sandbox"):
+                tools._get_or_create_sandbox(mock_agent)
+
+            assert mock_client.create.call_count == 0
+
+    def test_failed_lookup_of_session_sandbox_raises(self, mock_daytona, mock_agent):
+        """A persisted sandbox_id that can no longer be fetched raises."""
+        mock_client, _, _, _ = mock_daytona
+        mock_client.get.side_effect = Exception("sandbox deleted")
+        mock_agent.session_state["sandbox_id"] = "gone"
+
+        with patch.dict("os.environ", {"DAYTONA_API_KEY": "test-key"}):
+            tools = DaytonaTools(auto_create_sandbox=False)
+
+            with pytest.raises(RuntimeError, match="auto_create_sandbox"):
+                tools._get_or_create_sandbox(mock_agent)
+
+            assert mock_client.create.call_count == 0
+
+    def test_run_code_reports_the_missing_sandbox(self, mock_daytona, mock_agent):
+        """The tool returns an error message instead of provisioning a sandbox."""
+        mock_client, _, _, _ = mock_daytona
+        mock_client.get.side_effect = Exception("sandbox not found")
+
+        with patch.dict("os.environ", {"DAYTONA_API_KEY": "test-key"}):
+            tools = DaytonaTools(sandbox_id="missing-id", auto_create_sandbox=False)
+
+            result = tools.run_code(mock_agent, "print('hello')")
+
+            payload = json.loads(result)
+            assert payload["status"] == "error"
+            assert "auto_create_sandbox" in payload["message"]
+            assert mock_client.create.call_count == 0
+
+    def test_existing_sandbox_is_still_reused(self, mock_daytona, mock_agent):
+        """A sandbox that can be fetched is used without creating another one."""
+        mock_client, mock_sandbox, _, _ = mock_daytona
+        mock_client.get.return_value = mock_sandbox
+
+        with patch.dict("os.environ", {"DAYTONA_API_KEY": "test-key"}):
+            tools = DaytonaTools(sandbox_id="existing-id", auto_create_sandbox=False)
+
+            sandbox = tools._get_or_create_sandbox(mock_agent)
+
+            assert sandbox is mock_sandbox
+            assert mock_client.create.call_count == 0
